@@ -60,7 +60,13 @@ const PANTS = ['#2d4a6e', '#33363b', '#4b4237', '#2b3a55'];
 const screen = document.getElementById('c');
 const g = screen.getContext('2d');
 let W = 0, H = 0, DPR = 1;
-function resize() { DPR = Math.min(2, window.devicePixelRatio || 1); W = innerWidth; H = innerHeight; screen.width = W * DPR; screen.height = H * DPR; }
+// cap the backbuffer at ~2560x1600 worth of pixels so big fullscreen monitors don't tank the frame rate
+const MAX_PIX = 4.1e6;
+function resize() {
+  W = innerWidth; H = innerHeight;
+  DPR = clamp(Math.min(2, window.devicePixelRatio || 1, Math.sqrt(MAX_PIX / (W * H))), 0.75, 2);
+  screen.width = Math.round(W * DPR); screen.height = Math.round(H * DPR);
+}
 addEventListener('resize', resize); resize();
 
 // =====================================================================
@@ -531,8 +537,23 @@ function renderStatic(C) {
   c.fillStyle = 'rgba(255,255,255,.35)'; for (let x = 0; x < C.WW; x += 60) c.fillRect(x, C.WH - WALL + 4, 18, 4);
   c.fillStyle = '#2e3338'; for (let x = 0; x < C.WW; x += 180) c.fillRect(x, C.WH - WALL, 8, WALL);
   c.fillStyle = '#5a524a'; c.fillRect(WALL - 4, WALL - 4, C.WW - 2 * WALL + 8, 4); c.fillRect(WALL - 4, WALL, 4, C.WH - 2 * WALL); c.fillRect(C.WW - WALL, WALL, 4, C.WH - 2 * WALL);
-  C.sctx = c;
-  return cv;
+  return sliceTiles(cv, C.WW, C.WH);
+}
+
+// The floor is cut into tiles so the GPU only samples what's on screen, and the tiles are never
+// written to again (skid marks live in their own list) so the browser never has to re-upload them.
+const TILE = 512;
+function sliceTiles(cv, WW, WH) {
+  const cols = Math.ceil(WW / TILE), rows = Math.ceil(WH / TILE), tiles = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const x = i * TILE, y = j * TILE;
+    const w = Math.min(TILE + 2, WW - x), h = Math.min(TILE + 2, WH - y);   // 2px overlap hides seams
+    const t = document.createElement('canvas'); t.width = w; t.height = h;
+    t.getContext('2d').drawImage(cv, x, y, w, h, 0, 0, w, h);
+    tiles.push({ cv: t, x, y, w, h });
+  }
+  cv.width = cv.height = 0;   // free the big canvas
+  return { cols, rows, tiles };
 }
 
 function renderMini(C) {
@@ -555,19 +576,21 @@ function renderMini(C) {
 //  GAME STATE
 // =====================================================================
 let C = null, cars = [], dyn = [], parts = [], player = null;
-let bins = [], proj = [], traps = [], rings = [];
+let bins = [], proj = [], traps = [], rings = [], skids = [];
+const MAX_SKIDS = 3000;
 let state = 'title', raceT = 0, cd = 0, doneT = 0, playerColor = 0, finishOrder = [];
 let msg = '', msgT = 0, muted = false;
-const cam = { x: 0, y: 0, z: 1 };
+const cam = { x: 0, y: 0, z: 1, lx: 0, ly: 0 };
 
 function newCourse(seed) {
   C = buildCourse(seed);
+  C.static = renderStatic(C);
   try { history.replaceState(null, '', '#' + seed); } catch (e) { }
   resetRace();
 }
 
 function resetRace() {
-  C.static = renderStatic(C);   // re-render clears caster marks
+  skids = [];
   const aiCols = PALETTE.filter((_, i) => i !== playerColor);
   const names = AI_NAMES.slice().sort(() => Math.random() - 0.5);
   cars = [];
@@ -584,7 +607,7 @@ function resetRace() {
       boost: 0.4, boosting: false, baseRot: Math.random() * TAU, casterAng: Math.atan2(t.y, t.x), kick: 0,
       lane: s.lane, laneT: s.lane, laneTimer: 1 + Math.random() * 2,
       skill: isPlayer ? 1 : 0.9 + k * 0.035 + Math.random() * 0.02, band: 1,
-      stuck: 0, stuckCount: 0, revT: 0, slip: 0, wrongT: 0, skid: null,
+      stuck: 0, stuckCount: 0, revT: 0, slip: 0, steerS: 0, wrongT: 0, skid: null,
       item: null, itemCount: 0, pending: null, rollT: 0, spinT: 0, invT: 0, shieldT: 0, espT: 0, aiItemT: 0,
       skin: pick(SKIN), hair: pick(HAIR), shirt: pick(SHIRT), pants: pick(PANTS), cap: Math.random() < 0.45,
       tools: Array.from({ length: 5 }, () => ({ a: Math.random() * TAU, c: pick(['#1f6fd1', '#d62f2f', '#f2c200', '#c0c4c8', '#2f9e44']) })),
@@ -594,7 +617,7 @@ function resetRace() {
   dyn = C.dynSpawn.map(d => ({ ...d, vx: 0, vy: 0, va: 0 }));
   bins = C.itemSpawn.map(b => ({ ...b, on: true, t: 0 })); proj = []; traps = []; rings = [];
   parts = []; finishOrder = []; raceT = 0; doneT = 0; msg = ''; msgT = 0;
-  cam.x = player.x; cam.y = player.y;
+  cam.x = player.x; cam.y = player.y; cam.lx = cam.ly = 0;
 }
 
 function startCountdown() { resetRace(); state = 'countdown'; cd = 3.99; lastBeep = 4; }
@@ -786,10 +809,23 @@ function stepCar(car, inp, dt) {
   if (!inp.throttle && !inp.brake) fwd -= fwd * 0.5 * dt;
   if (fwd > top) fwd += (top - fwd) * Math.min(1, 2.5 * dt);
   const sp = Math.abs(fwd);
-  const tf = Math.min(1, sp / 110) * (1 - 0.25 * Math.min(1, sp / MAXV));
-  const dir = fwd >= 0 ? 1 : -1;
+  let steer = inp.steer;
+  if (car.isPlayer) {
+    // ease the wheel in (taps make small corrections) and snap it back fast when you let go
+    const rate = (steer === 0 || Math.sign(steer) !== Math.sign(car.steerS)) ? 14 : 7;
+    car.steerS += clamp(steer - car.steerS, -rate * dt, rate * dt);
+    steer = car.steerS;
+  }
+  // players can swivel the stool in place, so you're never stuck facing a wall
+  const tf = Math.max(car.isPlayer ? 0.4 : 0, Math.min(1, sp / 110)) * (1 - 0.3 * Math.min(1, sp / MAXV));
+  const dir = fwd >= -5 ? 1 : -1;
   const driftOn = inp.drift && sp > 120;
-  car.h += inp.steer * 3.2 * tf * dir * (driftOn ? 1.35 : 1) * dt;
+  car.h += steer * 3.2 * tf * dir * (driftOn ? 1.35 : 1) * dt;
+  // gentle lane-assist: hands off the keys and roughly lined up → settle onto the aisle direction
+  if (car.isPlayer && Math.abs(inp.steer) < 0.05 && !driftOn && !off && fwd > 120 && car.spinT <= 0) {
+    const t = C.tan[(car.idx + 4) % C.N], d = angNorm(Math.atan2(t.y, t.x) - car.h);
+    if (Math.abs(d) < 0.6) car.h += d * 1.6 * dt;
+  }
   const grip = car.slip > 0 ? 0.8 : driftOn ? 1.8 : off ? 4 : 9;
   lat *= Math.exp(-grip * dt);
   if (driftOn) fwd -= fwd * 0.22 * dt;
@@ -797,23 +833,30 @@ function stepCar(car, inp, dt) {
   car.vx = fwd * ch - lat * sh; car.vy = fwd * sh + lat * ch;
   car.x += car.vx * dt; car.y += car.vy * dt;
   const impact = collideProps(car, CAR_R, 0.35);
+  if (impact > 0 && car.isPlayer && car.spinT <= 0) {
+    // glancing hits turn you along the obstacle so you slide off it instead of grinding into it
+    const vv = Math.hypot(car.vx, car.vy);
+    if (vv > 60) { const d = angNorm(Math.atan2(car.vy, car.vx) - car.h); if (Math.abs(d) < 1.3) car.h += d * Math.min(1, dt * 12); }
+  }
   if (impact > 140) {
-    car.vx *= 0.82; car.vy *= 0.82;
+    const keep = car.isPlayer ? 0.9 : 0.82;
+    car.vx *= keep; car.vy *= keep;
     if (car.isPlayer) thunk(impact);
     for (let i = 0; i < 6; i++) spawnPart(car.x, car.y, (Math.random() - 0.5) * 200, (Math.random() - 0.5) * 200, 0.4, '#e9e2c8', 3);
   }
   // animation bits
   const v = Math.hypot(car.vx, car.vy);
   if (v > 20) { const want = Math.atan2(car.vy, car.vx); car.casterAng += angNorm(want - car.casterAng) * Math.min(1, dt * 10); }
-  car.baseRot += (inp.steer * 0.8 + lat * 0.004) * dt;
+  car.baseRot += (steer * 0.8 + lat * 0.004) * dt;
   car.kick += (inp.throttle ? 7 + sp / 45 : 0) * dt;
   // caster marks on the floor
   const marking = Math.abs(lat) > 85 || (inp.brake && fwd > 160) || (car.slip > 0 && v > 120);
   if (marking) {
     const pts = [-1, 1].map(s => ({ x: car.x - sh * 15 * s - ch * 8, y: car.y + ch * 15 * s - sh * 8 }));
     if (car.skid) {
-      const c = C.sctx; c.strokeStyle = car.slip > 0 ? 'rgba(25,20,35,.35)' : 'rgba(20,20,20,.13)'; c.lineWidth = 3.5; c.lineCap = 'round';
-      for (let k = 0; k < 2; k++) line(c, car.skid[k].x, car.skid[k].y, pts[k].x, pts[k].y);
+      const oily = car.slip > 0;
+      for (let k = 0; k < 2; k++) skids.push({ x1: car.skid[k].x, y1: car.skid[k].y, x2: pts[k].x, y2: pts[k].y, oily });
+      if (skids.length > MAX_SKIDS) skids.splice(0, skids.length - MAX_SKIDS);
     }
     car.skid = pts;
     if (Math.random() < 0.4) spawnPart(car.x - ch * 14, car.y - sh * 14, (Math.random() - 0.5) * 40, (Math.random() - 0.5) * 40, 0.6, 'rgba(200,200,200,1)', 6);
@@ -894,7 +937,10 @@ function update(dt) {
   parts = parts.filter(p => p.life > 0);
   // camera
   const f = player;
-  const tx = f.x + f.vx * 0.35, ty = f.y + f.vy * 0.35;
+  // look ahead of the stool, but smooth it so bumps and bounces don't jerk the camera around
+  const la = 1 - Math.exp(-3 * dt);
+  cam.lx = lerp(cam.lx, f.vx * 0.35, la); cam.ly = lerp(cam.ly, f.vy * 0.35, la);
+  const tx = f.x + cam.lx, ty = f.y + cam.ly;
   cam.x = lerp(cam.x, tx, 1 - Math.exp(-4 * dt)); cam.y = lerp(cam.y, ty, 1 - Math.exp(-4 * dt));
   const base = clamp(Math.min(W / 1050, H / 720), 0.5, 1.4);
   const zt = base * (1 - 0.14 * Math.min(1, Math.hypot(f.vx, f.vy) / MAXV)) * (state === 'title' ? 0.85 : 1);
@@ -1300,7 +1346,11 @@ function render() {
   const vw = W / cam.z, vh = H / cam.z;
   const sx = Math.max(0, Math.floor(cam.x - vw / 2 - 2)), sy = Math.max(0, Math.floor(cam.y - vh / 2 - 2));
   const ex = Math.min(C.WW, Math.ceil(cam.x + vw / 2 + 2)), ey = Math.min(C.WH, Math.ceil(cam.y + vh / 2 + 2));
-  if (ex > sx && ey > sy) g.drawImage(C.static, sx, sy, ex - sx, ey - sy, sx, sy, ex - sx, ey - sy);
+  const T = C.static;
+  const i0 = Math.floor(sx / TILE), i1 = Math.min(T.cols - 1, Math.floor(ex / TILE));
+  const j0 = Math.floor(sy / TILE), j1 = Math.min(T.rows - 1, Math.floor(ey / TILE));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const t = T.tiles[j * T.cols + i]; g.drawImage(t.cv, t.x, t.y); }
+  drawSkids(g, sx, sy, ex, ey);
   drawWorldItems(g);
   for (const o of dyn) drawDyn(g, o);
   for (const p of parts) { g.globalAlpha = clamp(p.life / p.max, 0, 1) * 0.7; g.fillStyle = p.col; circ(g, p.x, p.y, p.size * (1.5 - p.life / p.max)); g.fill(); }
@@ -1312,6 +1362,7 @@ function render() {
     g.globalAlpha = 1;
     drawShield(g, car);
   }
+  drawHeadingArrow(g, player);
   drawProjectiles(g);
   // name tags
   g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -1328,6 +1379,36 @@ function render() {
   g.setTransform(DPR * UI, 0, 0, DPR * UI, 0, 0);
   uiRects = [];
   try { drawHUD(); drawTouchControls(); } finally { W = rW; H = rH; }
+}
+
+function drawSkids(c, x0, y0, x1, y1) {
+  c.lineWidth = 3.5; c.lineCap = 'round';
+  for (const oily of [false, true]) {
+    c.beginPath(); let any = false;
+    for (const s of skids) {
+      if (s.oily !== oily || s.x2 < x0 || s.x2 > x1 || s.y2 < y0 || s.y2 > y1) continue;
+      c.moveTo(s.x1, s.y1); c.lineTo(s.x2, s.y2); any = true;
+    }
+    if (any) { c.strokeStyle = oily ? 'rgba(25,20,35,.35)' : 'rgba(20,20,20,.13)'; c.stroke(); }
+  }
+}
+
+// big, readable "this way is forward" arrow in front of the player's stool; it leans into your steering
+function drawHeadingArrow(c, car) {
+  if (state !== 'race' && state !== 'countdown') return;
+  if (car.finished || car.spinT > 0) return;
+  const st = car.steerS || 0, t = performance.now() / 1000;
+  const lean = st * 0.38, d = 50 + Math.sin(t * 5) * 2;
+  c.save(); c.translate(car.x, car.y); c.rotate(car.h);
+  // dotted guide from the stool to the arrow
+  c.fillStyle = 'rgba(255,255,255,.55)';
+  for (let k = 0; k < 3; k++) { const r = 28 + k * 5, a = lean * (r / d); circ(c, Math.cos(a) * r, Math.sin(a) * r, 1.8); c.fill(); }
+  c.rotate(lean); c.translate(d, 0); c.rotate(lean * 0.6); c.scale(1.4, 1.4);
+  c.beginPath(); c.moveTo(17, 0); c.lineTo(-3, -13); c.lineTo(2, 0); c.lineTo(-3, 13); c.closePath();
+  c.lineJoin = 'round'; c.lineWidth = 4; c.strokeStyle = 'rgba(0,0,0,.55)'; c.stroke();
+  c.fillStyle = '#fff'; c.fill();
+  c.lineWidth = 1.5; c.strokeStyle = car.color; c.stroke();
+  c.restore();
 }
 
 function drawStoolPreview(x, y, scale, color) {
