@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#f5b800"/>
+  <circle cx="270" cy="278" r="166" fill="#c98f00"/>
+  <g stroke="#1e2024" stroke-width="40" stroke-linecap="round">
+    <line x1="256" y1="256" x2="256" y2="106"/>
+    <line x1="256" y1="256" x2="398.7" y2="209.6"/>
+    <line x1="256" y1="256" x2="344.2" y2="377.4"/>
+    <line x1="256" y1="256" x2="167.8" y2="377.4"/>
+    <line x1="256" y1="256" x2="113.3" y2="209.6"/>
+  </g>
+  <g fill="#1e2024">
+    <rect x="226" y="78" width="60" height="38" rx="19"/>
+    <rect x="378" y="196" width="60" height="38" rx="19"/>
+    <rect x="320" y="374" width="60" height="38" rx="19"/>
+    <rect x="132" y="374" width="60" height="38" rx="19"/>
+    <rect x="74" y="196" width="60" height="38" rx="19"/>
+  </g>
+  <circle cx="256" cy="256" r="104" fill="#1e2024"/>
+  <circle cx="256" cy="256" r="84" fill="#1f6fd1"/>
+  <ellipse cx="228" cy="226" rx="28" ry="18" fill="#ffffff" opacity="0.85" transform="rotate(-35 228 226)"/>
+</svg>
