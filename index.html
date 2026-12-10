@@ -37,8 +37,19 @@ function mix(hex, t, to = 255) {
 
 // ---------- tuning ----------
 const STEP = 24;          // centerline sample spacing (px)
-const HALF_W = 100;       // half track width
+let HALF_W = 100;         // half track width (set per difficulty)
 const LAPS = 3;
+// Difficulty levels, easiest first. Pro is the original tuning.
+//   hw: half track width · floor: max floor displays (beyond wall fixtures) · gap: min clearance between
+//   displays and the aisle edge · spills/bottles: on-track hazards · kinks: chicane chance · ai: rival pace
+const DIFFS = [
+  { name: 'Rookie', short: 'ROOKIE', desc: 'Extra-wide aisles, hardly any displays, no spills', hw: 165, floor: 12, gap: 170, spills: 0, bottles: 0, kinks: 0.1, ai: 0.8 },
+  { name: 'Weekend Warrior', short: 'WEEKEND', desc: 'Wide aisles, a few displays, one lube spill', hw: 140, floor: 30, gap: 120, spills: 1, bottles: 3, kinks: 0.25, ai: 0.86 },
+  { name: 'Shop Rat', short: 'SHOP RAT', desc: 'Roomy aisles, a busy floor, two spills', hw: 120, floor: 60, gap: 80, spills: 2, bottles: 6, kinks: 0.35, ai: 0.93 },
+  { name: 'Pro Mechanic', short: 'PRO', desc: 'Tight aisles, packed floor, spills everywhere', hw: 100, floor: Infinity, gap: 45, spills: 3, bottles: 9, kinks: 0.45, ai: 1 },
+];
+let diffLvl = (() => { let v = NaN; try { v = parseInt(localStorage.getItem('ssgp-diff'), 10); } catch (e) { } return v >= 0 && v < DIFFS.length ? v : 1; })();
+let GEN_S = 1;            // course scale, grows with track width so wide aisles still fit their turns
 const MARGIN = 480;       // floor space between track bbox and walls
 const WALL = 36;
 const CAR_R = 22;
@@ -92,7 +103,7 @@ function resample(raw, step) {
 function headings(p) { const N = p.length, h = new Array(N); for (let i = 0; i < N; i++) { const b = p[(i + 1) % N]; h[i] = Math.atan2(b.y - p[i].y, b.x - p[i].x); } return h; }
 function validPath(p) {
   const N = p.length;
-  if (N < 300 || N > 650) return false;
+  if (N < 300 * GEN_S || N > 650 * GEN_S) return false;
   const hd = headings(p);
   for (let i = 0; i < N; i++) {           // minimum turning radius
     const d = Math.abs(angNorm(hd[(i + 2) % N] - hd[(i - 2 + N) % N]));
@@ -109,10 +120,12 @@ function validPath(p) {
 
 function buildCourse(seed) {
   let path = null, rnd;
+  const D = DIFFS[diffLvl];
+  HALF_W = D.hw; GEN_S = 1 + (D.hw / 100 - 1) * 0.6;
   for (let attempt = 0; attempt < 500; attempt++) {
     rnd = mulberry32((seed * 2654435761 + attempt * 7919) >>> 0);
     const n = 7 + Math.floor(rnd() * 5);
-    const rx = 1350 + rnd() * 400, ry = 900 + rnd() * 300;
+    const rx = (1350 + rnd() * 400) * GEN_S, ry = (900 + rnd() * 300) * GEN_S;
     let pts = [];
     for (let i = 0; i < n; i++) {
       const a = (i + (rnd() - 0.5) * 0.6) / n * TAU;
@@ -123,7 +136,7 @@ function buildCourse(seed) {
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i], b = pts[(i + 1) % pts.length];
       p2.push(a);
-      if (rnd() < 0.45) {
+      if (rnd() < D.kinks) {
         const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
         const off = (rnd() < 0.5 ? -1 : 1) * (0.12 + rnd() * 0.2) * L;
         p2.push({ x: (a.x + b.x) / 2 - dy / L * off, y: (a.y + b.y) / 2 + dx / L * off });
@@ -164,7 +177,7 @@ function buildCourse(seed) {
     const r = 6 * STEP / Math.max(d, 1e-4);
     vsafe.push(Math.min(MAXV * 1.3, 2.25 * r));
   }
-  const C = { seed, path, N, tan, nrm, vsafe, WW, WH, props: [], puddles: [], dynSpawn: [] };
+  const C = { seed, diff: diffLvl, path, N, tan, nrm, vsafe, WW, WH, props: [], puddles: [], dynSpawn: [] };
   placeProps(C, rnd);
   placeHazards(C, rnd);
   placeItemBins(C);
@@ -229,7 +242,8 @@ function placeProps(C, rnd) {
   // --- floor displays ---
   const kinds = ['bikes', 'bikes', 'bikes', 'bikes', 'helmets', 'helmets', 'jerseys', 'jerseys', 'tires', 'tires', 'plant', 'boxes', 'sale', 'shoes'];
   const RUGS = ['#5b6b5a', '#6b5656', '#4f5d6e', '#7a6a52', '#5e5470'];
-  for (let tries = 0; tries < 2500 && P.length < 140; tries++) {
+  const D = DIFFS[C.diff], cap = Math.min(140, P.length + D.floor);
+  for (let tries = 0; tries < 2500 && P.length < cap; tries++) {
     const kind = kinds[rnd() * kinds.length | 0];
     const x = WALL + rnd() * (C.WW - 2 * WALL), y = WALL + rnd() * (C.WH - 2 * WALL);
     let p;
@@ -243,7 +257,7 @@ function placeProps(C, rnd) {
       case 'sale': p = { shape: 'rect', w: 46, h: 30 }; break;
       case 'shoes': p = { shape: 'rect', w: 110, h: 60, rug: RUGS[rnd() * RUGS.length | 0] }; break;
     }
-    Object.assign(p, { kind, x, y, rot: 0, seed: rnd() });
+    Object.assign(p, { kind, x, y, rot: 0, seed: rnd(), gap: D.gap });
     p.br = p.shape === 'rect' ? Math.hypot(p.w, p.h) / 2 : p.r;
     if (!fits(p, true)) continue;
     if (p.shape === 'rect') {
@@ -255,8 +269,8 @@ function placeProps(C, rnd) {
 }
 
 function placeHazards(C, rnd) {
-  const N = C.N;
-  for (let k = 0; k < 3; k++) {
+  const N = C.N, D = DIFFS[C.diff];
+  for (let k = 0; k < D.spills; k++) {
     const idx = Math.floor(N * (0.18 + 0.27 * k + rnd() * 0.08)) % N;
     const lat = (rnd() * 2 - 1) * HALF_W * 0.5;
     const p = C.path[idx], n = C.nrm[idx];
@@ -267,7 +281,7 @@ function placeHazards(C, rnd) {
     const si = (idx - 3 + N) % N, sl = (lat > 0 ? -1 : 1) * HALF_W * 0.72;
     C.dynSpawn.push({ kind: 'wet', x: C.path[si].x + C.nrm[si].x * sl, y: C.path[si].y + C.nrm[si].y * sl, r: 14, m: 0.35, a: rnd() * TAU });
   }
-  for (let k = 0; k < 9; k++) {   // stray water bottles
+  for (let k = 0; k < D.bottles; k++) {   // stray water bottles
     const idx = 14 + Math.floor(rnd() * (N - 28));
     const lat = (rnd() < 0.5 ? -1 : 1) * HALF_W * (0.25 + rnd() * 0.6);
     C.dynSpawn.push({ kind: 'bottle', x: C.path[idx].x + C.nrm[idx].x * lat, y: C.path[idx].y + C.nrm[idx].y * lat, r: 9, m: 0.08, a: rnd() * TAU, col: BIKE_COLS[rnd() * BIKE_COLS.length | 0] });
@@ -585,7 +599,7 @@ const cam = { x: 0, y: 0, z: 1, lx: 0, ly: 0 };
 function newCourse(seed) {
   C = buildCourse(seed);
   C.static = renderStatic(C);
-  try { history.replaceState(null, '', '#' + seed); } catch (e) { }
+  try { history.replaceState(null, '', '#' + seed + '-' + diffLvl); } catch (e) { }
   resetRace();
 }
 
@@ -606,7 +620,7 @@ function resetRace() {
       lapDone: -1, lapStart: 0, laps: [], best: Infinity, finished: false, ftime: 0,
       boost: 0.4, boosting: false, baseRot: Math.random() * TAU, casterAng: Math.atan2(t.y, t.x), kick: 0,
       lane: s.lane, laneT: s.lane, laneTimer: 1 + Math.random() * 2,
-      skill: isPlayer ? 1 : 0.9 + k * 0.035 + Math.random() * 0.02, band: 1,
+      skill: isPlayer ? 1 : (0.9 + k * 0.035 + Math.random() * 0.02) * DIFFS[C.diff].ai, band: 1,
       stuck: 0, stuckCount: 0, revT: 0, slip: 0, steerS: 0, wrongT: 0, skid: null,
       item: null, itemCount: 0, pending: null, rollT: 0, spinT: 0, invT: 0, shieldT: 0, espT: 0, aiItemT: 0,
       skin: pick(SKIN), hair: pick(HAIR), shirt: pick(SHIRT), pants: pick(PANTS), cap: Math.random() < 0.45,
@@ -618,6 +632,15 @@ function resetRace() {
   bins = C.itemSpawn.map(b => ({ ...b, on: true, t: 0 })); proj = []; traps = []; rings = [];
   parts = []; finishOrder = []; raceT = 0; doneT = 0; msg = ''; msgT = 0;
   cam.x = player.x; cam.y = player.y; cam.lx = cam.ly = 0;
+}
+
+function setDifficulty(lvl) {
+  lvl = clamp(lvl, 0, DIFFS.length - 1);
+  if (lvl === diffLvl) return;
+  diffLvl = lvl;
+  try { localStorage.setItem('ssgp-diff', lvl); } catch (e) { }
+  newCourse(C.seed);     // same floor plan seed, re-laid for the new aisle width
+  beep(440 + lvl * 80, 0.06);
 }
 
 function startCountdown() { resetRace(); state = 'countdown'; cd = 3.99; lastBeep = 4; }
@@ -652,6 +675,9 @@ addEventListener('keydown', e => {
     if (e.code === 'ArrowLeft' || e.code === 'KeyA') { playerColor = (playerColor + PALETTE.length - 1) % PALETTE.length; player.color = PALETTE[playerColor].c; beep(520, 0.05); }
     if (e.code === 'ArrowRight' || e.code === 'KeyD') { playerColor = (playerColor + 1) % PALETTE.length; player.color = PALETTE[playerColor].c; beep(620, 0.05); }
     if (e.code === 'KeyN') { newCourse(Math.random() * 1e6 | 0); beep(400, 0.08); }
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') setDifficulty(diffLvl + 1);
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') setDifficulty(diffLvl - 1);
+    if (/^Digit[1-4]$/.test(e.code)) setDifficulty(+e.code[5] - 1);
   } else {
     if (e.code === 'Escape') { resetRace(); state = 'title'; }
     if (e.code === 'KeyR' && state === 'race') respawn(player);
@@ -1489,12 +1515,20 @@ function drawHUD() {
 
 function drawTitle() {
   g.fillStyle = 'rgba(15,14,12,.55)'; g.fillRect(0, 0, W, H);
-  const cx = W / 2, top = Math.max(30, H / 2 - 290);
+  const cx = W / 2, top = Math.max(20, H / 2 - 300);
   txt('SHOP STOOL', cx, top + 30, Math.min(72, W / 11), '#ffd34d', 'center', 900);
   txt('GRAND PRIX', cx, top + 30 + Math.min(70, W / 11.5), Math.min(72, W / 11), '#fff', 'center', 900);
   txt(`Sales Floor Circuit #${C.seed}  ·  ${LAPS} laps  ·  ${Math.round(C.N * STEP / 10) / 100}k px`, cx, top + 150, 15, '#ccd', 'center', 600);
+  // difficulty picker
+  const bw = 104, gap = 8, rowW = DIFFS.length * bw + (DIFFS.length - 1) * gap;
+  DIFFS.forEach((d, i) => {
+    const on = i === diffLvl;
+    uiButton(cx - rowW / 2 + i * (bw + gap), top + 172, bw, 34, d.short, () => setDifficulty(i), 13, on ? 'rgba(255,211,77,.45)' : 'rgba(255,255,255,.08)');
+    if (on) { g.strokeStyle = '#ffd34d'; g.lineWidth = 2.5; rr(g, cx - rowW / 2 + i * (bw + gap), top + 172, bw, 34, 10); g.stroke(); }
+  });
+  txt(`${DIFFS[diffLvl].name} — ${DIFFS[diffLvl].desc}`, cx, top + 224, 14, '#ffd34d', 'center', 700);
   // stool picker
-  const py = top + 250;
+  const py = top + 300;
   drawStoolPreview(cx, py, 2.4, PALETTE[playerColor].c);
   const pickColor = d => { playerColor = (playerColor + PALETTE.length + d) % PALETTE.length; player.color = PALETTE[playerColor].c; beep(d < 0 ? 520 : 620, 0.05); };
   uiButton(cx - 150, py - 30, 60, 60, '◀', () => pickColor(-1), 26, 'rgba(255,255,255,.08)');
@@ -1506,7 +1540,7 @@ function drawTitle() {
     uiButton(cx - 90, py + 152, 180, 40, 'NEW SALES FLOOR', () => { newCourse(Math.random() * 1e6 | 0); beep(400, 0.08); }, 14);
   } else {
     txt('ENTER  —  start the race', cx, py + 135, 22, blink ? '#fff' : '#ffd34d', 'center', 800);
-    txt('N  —  generate a new sales floor     ·     ◀ ▶  —  pick your stool     ·     M  —  mute', cx, py + 170, 14, '#bbc', 'center', 600);
+    txt('N  —  new sales floor   ·   ▲ ▼ or 1–4  —  difficulty   ·   ◀ ▶  —  pick your stool   ·   M  —  mute', cx, py + 170, 14, '#bbc', 'center', 600);
     txt('Drive: Arrows / WASD   ·   Boost: SHIFT   ·   Drift: SPACE   ·   Reset: R', cx, py + 194, 14, '#bbc', 'center', 600);
   }
   txt(touchMode ? 'Items: scoot through the mystery packages, then tap ITEM' : 'Items: scoot through the mystery packages, then press E (hold ↓ to throw backward)', cx, py + 218, 14, '#ffd34d', 'center', 600);
@@ -1635,7 +1669,9 @@ function drawTouchControls() {
 // =====================================================================
 //  BOOT
 // =====================================================================
-const hashSeed = parseInt((location.hash || '').slice(1), 10);
+const hashParts = (location.hash || '').slice(1).split('-');
+const hashSeed = parseInt(hashParts[0], 10), hashDiff = parseInt(hashParts[1], 10);
+if (hashDiff >= 0 && hashDiff < DIFFS.length) diffLvl = hashDiff;
 newCourse(Number.isFinite(hashSeed) ? hashSeed : (Math.random() * 1e6 | 0));
 let last = performance.now();
 function frame(t) {
