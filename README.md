@@ -4,7 +4,7 @@ A top-down racing game set on a bike shop sales floor. You're a mechanic scootin
 around a randomly generated course of bike racks, helmet tables, tire stacks and display carpet,
 racing three coworkers over 3 laps.
 
-**Play it live:** LIVE_LINK
+**Play it live:** https://phalconavatar.github.io/shop-stool-grand-prix/
 
 ## Features
 
