@@ -1083,7 +1083,7 @@ function aiInput(car, dt) {
 function stepCar(car, inp, dt) {
   car.invT = Math.max(0, car.invT - dt); car.shieldT = Math.max(0, car.shieldT - dt); car.espT = Math.max(0, car.espT - dt);
   for (const k of ['chainT', 'bungT', 'dragT', 'flatT']) car[k] = Math.max(0, car[k] - dt);
-  if (car.bungT > 0 && (car.bungTo.finished || car.rank > car.bungTo.rank + 2)) car.bungT = 0;   // slung past them
+  if (car.bungT > 0 && (!car.bungTo || car.bungTo.finished || car.rank > car.bungTo.rank + 2)) car.bungT = 0;   // slung past them
   if (car.spinT > 0) {
     car.spinT -= dt;
     inp = { throttle: 0, brake: 0, steer: 0, drift: false, boost: false };
@@ -2225,7 +2225,9 @@ if (hashDiff >= 0 && hashDiff < DIFFS.length) diffLvl = hashDiff;
 newCourse(Number.isFinite(hashSeed) ? hashSeed : (Math.random() * 1e6 | 0));
 let last = performance.now();
 function frame(t) {
-  const dt = Math.min(0.05, (t - last) / 1000); last = t;
+  // the first frame's timestamp can be a few ms earlier than the performance.now() taken at boot; a negative
+  // dt pushed every countdown timer above zero (a bungee with no one on the other end) and crashed the loop
+  const dt = clamp((t - last) / 1000, 0, 0.05); last = t;
   update(dt / 2); update(dt / 2);
   render();
   requestAnimationFrame(frame);
