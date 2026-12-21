@@ -597,10 +597,32 @@ function drawProp(c, p) {
   }
 }
 
+// The floor is painted one row of tiles at a time onto a short strip, never onto one canvas the size of
+// the whole course: phones cap canvas size (about 16.7 megapixels on iPhone) and a full-size floor on the
+// wide-aisle courses blew past that and ate 80+ MB, stalling or crashing the tab.
 function renderStatic(C) {
-  const cv = document.createElement('canvas'); cv.width = C.WW; cv.height = C.WH;
-  const c = cv.getContext('2d');
-  const r = mulberry32(C.seed ^ 0x9e3779b9);
+  for (const f of C.feats) if (f.kind !== 'jump') f.deck = renderDeck(f);
+  const cols = Math.ceil(C.WW / TILE), rows = Math.ceil(C.WH / TILE), tiles = [];
+  const strip = document.createElement('canvas');
+  for (let j = 0; j < rows; j++) {
+    const y = j * TILE, h = Math.min(TILE + 2, C.WH - y);   // 2px overlap hides seams
+    strip.width = C.WW; strip.height = h;                   // resizing also clears it and resets its state
+    const c = strip.getContext('2d');
+    c.translate(0, -y);
+    paintFloor(c, C);
+    for (let i = 0; i < cols; i++) {
+      const x = i * TILE, w = Math.min(TILE + 2, C.WW - x);
+      const t = document.createElement('canvas'); t.width = w; t.height = h;
+      t.getContext('2d').drawImage(strip, x, 0, w, h, 0, 0, w, h);
+      tiles.push({ cv: t, x, y, w, h });
+    }
+  }
+  strip.width = strip.height = 0;
+  return { cols, rows, tiles };
+}
+
+function paintFloor(c, C) {
+  const r = mulberry32(C.seed ^ 0x9e3779b9);   // same dice every strip, so the strips line up
   // polished concrete
   c.fillStyle = '#8f918c'; c.fillRect(0, 0, C.WW, C.WH);
   for (let i = 0; i < 2600; i++) {
@@ -653,7 +675,7 @@ function renderStatic(C) {
     // soft shadow on the floor, then the solid ramps (the bridge deck is a separate layer, drawn over racers)
     c.save(); c.translate(12, 16); c.globalAlpha = 0.28; c.fillStyle = '#000'; deckShape(c, f, f.kind === 'jump' ? 2 : 4, f.len - (f.kind === 'jump' ? 1 : 5), HALF_W + 12); c.fill(); c.restore();
     if (f.kind === 'jump') drawRaised(c, f, 0, f.len - 1);
-    else { drawRaised(c, f, 0, f.d0); drawRaised(c, f, f.d1, f.len - 1); f.deck = renderDeck(f); }
+    else { drawRaised(c, f, 0, f.d0); drawRaised(c, f, f.d1, f.len - 1); }
   }
   // oil / lube puddles
   for (const pd of C.puddles) {
@@ -684,7 +706,6 @@ function renderStatic(C) {
   c.fillStyle = 'rgba(255,255,255,.35)'; for (let x = 0; x < C.WW; x += 60) c.fillRect(x, C.WH - WALL + 4, 18, 4);
   c.fillStyle = '#2e3338'; for (let x = 0; x < C.WW; x += 180) c.fillRect(x, C.WH - WALL, 8, WALL);
   c.fillStyle = '#5a524a'; c.fillRect(WALL - 4, WALL - 4, C.WW - 2 * WALL + 8, 4); c.fillRect(WALL - 4, WALL, 4, C.WH - 2 * WALL); c.fillRect(C.WW - WALL, WALL, 4, C.WH - 2 * WALL);
-  return sliceTiles(cv, C.WW, C.WH);
 }
 
 function deckShape(c, f, k0, k1, w) {
@@ -735,18 +756,6 @@ function renderDeck(f) {
 // The floor is cut into tiles so the GPU only samples what's on screen, and the tiles are never
 // written to again (skid marks live in their own list) so the browser never has to re-upload them.
 const TILE = 512;
-function sliceTiles(cv, WW, WH) {
-  const cols = Math.ceil(WW / TILE), rows = Math.ceil(WH / TILE), tiles = [];
-  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
-    const x = i * TILE, y = j * TILE;
-    const w = Math.min(TILE + 2, WW - x), h = Math.min(TILE + 2, WH - y);   // 2px overlap hides seams
-    const t = document.createElement('canvas'); t.width = w; t.height = h;
-    t.getContext('2d').drawImage(cv, x, y, w, h, 0, 0, w, h);
-    tiles.push({ cv: t, x, y, w, h });
-  }
-  cv.width = cv.height = 0;   // free the big canvas
-  return { cols, rows, tiles };
-}
 
 function renderMini(C) {
   const s = Math.min(210 / C.WW, 150 / C.WH);
